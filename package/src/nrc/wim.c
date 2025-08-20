@@ -133,12 +133,12 @@ void nrc_wim_set_ndp_preq(struct nrc *nw, struct sk_buff *skb, u8 enable)
 	nrc_wim_skb_add_tlv(skb, WIM_TLV_NDP_PREQ, sizeof(u8), &enable);
 }
 
-void nrc_wim_set_rc_mode (struct nrc *nw, struct sk_buff *skb, u8 mode)
+static void nrc_wim_set_rc_mode (struct nrc *nw, struct sk_buff *skb, u8 mode)
 {
 	nrc_wim_skb_add_tlv(skb, WIM_TLV_RC_MODE, sizeof(u8), &mode);
 }
 
-void nrc_wim_set_default_mcs (struct nrc *nw, struct sk_buff *skb, u8 mcs)
+static void nrc_wim_set_default_mcs (struct nrc *nw, struct sk_buff *skb, u8 mcs)
 {
 	nrc_wim_skb_add_tlv(skb, WIM_TLV_DEFAULT_MCS, sizeof(u8), &mcs);
 }
@@ -163,8 +163,6 @@ int nrc_wim_change_sta(struct nrc *nw, struct ieee80211_vif *vif,
 				    tlv_len(sizeof(*p)));
 
 	p = nrc_wim_skb_add_tlv(skb, WIM_TLV_STA_PARAM, sizeof(*p), NULL);
-	memset(p, 0, sizeof(*p));
-
 	p->cmd = cmd;
 	p->flags = 0;
 	p->sleep = sleep;
@@ -205,7 +203,18 @@ int nrc_wim_hw_scan(struct nrc *nw, struct ieee80211_vif *vif,
 
 	/* WIM_TL_SCAN_PARAM */
 	p = nrc_wim_skb_add_tlv(skb, WIM_TLV_SCAN_PARAM, sizeof(*p), NULL);
-	memset(p, 0, sizeof(*p));
+	memset(p->mac_addr, 0, sizeof(p->mac_addr));
+	memset(p->mac_addr_mask, 0, sizeof(p->mac_addr_mask));
+	p->rate = 0;
+	p->scan_flag = 0;
+	p->n_ssids = 0;
+	p->n_bssids = 0;
+	p->n_channels = 0;
+	memset(p->ssid, 0, sizeof(p->ssid));
+	memset(p->bssid, 0, sizeof(p->bssid));
+	memset(p->channel, 0, sizeof(p->channel));
+	memset(p->s1g_channel, 0, sizeof(p->s1g_channel));
+	memset(&p->preq_ies, 0, sizeof(p->preq_ies));
 
 	if (WARN_ON(req->n_channels > WIM_MAX_SCAN_CHANNEL))
 		req->n_channels = WIM_MAX_SCAN_CHANNEL;
@@ -388,8 +397,13 @@ int nrc_wim_install_key(struct nrc *nw, enum set_key_cmd cmd,
 				tlv_len(sizeof(*p)));
 
 	p = nrc_wim_skb_add_tlv(skb, WIM_TLV_KEY_PARAM, sizeof(*p), NULL);
-
-	memset(p, 0, sizeof(*p));
+	p->cipher_type = 0;
+	p->key_index = 0;
+	memset(p->mac_addr, 0, sizeof(p->mac_addr));
+	p->aid = 0;
+	p->key_flags = 0;
+	p->key_len = 0;
+	memset(p->key, 0, sizeof(p->key));
 
 	if (sta) {
 		addr = sta->addr;
@@ -619,7 +633,7 @@ bool nrc_wim_reset_hif_tx (struct nrc *nw)
 	return (ret == 0);
 }
 
-void nrc_wim_handle_fw_ready(struct nrc *nw)
+static void nrc_wim_handle_fw_ready(struct nrc *nw)
 {
 	struct nrc_hif_device *hdev = nw->hif;
 
@@ -640,7 +654,7 @@ void nrc_wim_handle_fw_ready(struct nrc *nw)
 }
 
 #define MAC_ADDR_LEN 6
-void nrc_wim_handle_fw_reload(struct nrc *nw)
+static void nrc_wim_handle_fw_reload(struct nrc *nw)
 {
 	nrc_ps_dbg("[%s,L%d]\n", __func__, __LINE__);
 	atomic_set(&nw->fw_state, NRC_FW_LOADING);
@@ -653,7 +667,7 @@ void nrc_wim_handle_fw_reload(struct nrc *nw)
 	}
 }
 
-void nrc_wim_handle_req_deauth(struct nrc *nw)
+static void nrc_wim_handle_req_deauth(struct nrc *nw)
 {
 	nrc_ps_dbg("[%s,L%d]\n", __func__, __LINE__);
 
@@ -684,7 +698,7 @@ static int nrc_wim_response_handler(struct nrc *nw,
 	mutex_unlock(&nw->target_mtx);
 	if (completion_done(&nw->wim_responded)) {
 	/* No completion waiters, free the SKB */
-		pr_err("no completion");
+		dev_err(nw->dev, "no completion");
 		return 0;
 	}
 	complete(&nw->wim_responded);
@@ -795,10 +809,18 @@ static int nrc_wim_event_handler(struct nrc *nw,
 		nrc_wim_handle_req_deauth(nw);
 		break;
 	case WIM_EVENT_CSA:
+#if KERNEL_VERSION(6, 9, 0) <= NRC_TARGET_KERNEL_VERSION
+		ieee80211_csa_finish(vif, 0);
+#else
 		ieee80211_csa_finish(vif);
+#endif
 		break;
 	case WIM_EVENT_CH_SWITCH:
+#if KERNEL_VERSION(6, 7, 0) <= NRC_TARGET_KERNEL_VERSION
+		ieee80211_chswitch_done(vif, true, 0);
+#else
 		ieee80211_chswitch_done(vif, true);
+#endif
 		break;
 	case WIM_EVENT_LBT_ENABLED:
 		nrc_dbg(NRC_DBG_HIF, "lbt enabled");

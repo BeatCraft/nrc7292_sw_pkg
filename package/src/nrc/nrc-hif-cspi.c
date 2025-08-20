@@ -22,7 +22,6 @@
 #include <linux/irqreturn.h>
 #include <linux/interrupt.h>
 #include <net/mac80211.h>
-#include <asm/unaligned.h>
 #include <linux/smp.h>
 #ifdef CONFIG_SUPPORT_AFTER_KERNEL_3_0_36
 #include <linux/timekeeping.h>
@@ -39,6 +38,11 @@
 #include "nrc-stats.h"
 #include "wim.h"
 
+#define DRV_VERSION __stringify(NRC_VERSION)
+
+#if KERNEL_VERSION(6,12,0) > NRC_TARGET_KERNEL_VERSION
+#include <asm/unaligned.h>
+#endif
 static bool once;
 static bool cspi_suspend;
 static atomic_t irq_enabled;
@@ -239,6 +243,7 @@ static u8 compute_crc7(const u8 *data, ssize_t len)
 	return crc >> 1;
 }
 
+extern void nrc_hif_cspi_read_credit(struct nrc_hif_device *hdev, int q, int *p_front, int *p_rear, int *p_credit);
 void nrc_hif_cspi_read_credit(struct nrc_hif_device *hdev, int q, int *p_front, int *p_rear, int *p_credit)
 {
 	struct nrc_spi_priv *priv = hdev->priv;
@@ -246,7 +251,6 @@ void nrc_hif_cspi_read_credit(struct nrc_hif_device *hdev, int q, int *p_front, 
 	*p_rear = priv->rear[q];
 	*p_credit = priv->credit_max[q];
 }
-
 
 static void get_sta_cnt(void *data,  struct ieee80211_sta *sta)
 {
@@ -352,6 +356,7 @@ static int _c_spi_write_dummy(struct spi_device *spi)
 static int _c_spi_read_regs(struct spi_device *spi,
 		u8 addr, u8 *buf, ssize_t size)
 {
+	struct nrc *nw = spi_get_drvdata(spi);
 	struct spi_transfer xfer[4] = {{0},};
 	u32 cmd, crc, dummy;
 	u8 tx[8];
@@ -390,7 +395,7 @@ static int _c_spi_read_regs(struct spi_device *spi,
 	arr_len = (size > 1) ? ARRAY_SIZE(xfer) : 2;
 	status = spi_sync_transfer(spi, xfer, arr_len);
 	if (status < 0) {
-		pr_err("[%s] reading spi failed(%zd).", __func__, status);
+		dev_err(nw->dev, "[%s] reading spi failed(%zd).", __func__, status);
 		return status;
 	}
 
@@ -414,6 +419,7 @@ static int _c_spi_read_regs(struct spi_device *spi,
 
 static int _c_spi_write_reg(struct spi_device *spi, u8 addr, u8 data)
 {
+	struct nrc *nw = spi_get_drvdata(spi);
 	struct spi_transfer xfer[2] = {{0},};
 	u32 cmd, dummy;
 	u8 tx[8];
@@ -435,7 +441,7 @@ static int _c_spi_write_reg(struct spi_device *spi, u8 addr, u8 data)
 
 	status = spi_sync_transfer(spi, xfer, 2);
 	if (status < 0) {
-		pr_err("[%s] writing spi failed(%zd).", __func__, status);
+		dev_err(nw->dev, "[%s] writing spi failed(%zd).", __func__, status);
 		return status;
 	}
 
@@ -454,6 +460,7 @@ static int _c_spi_write_reg(struct spi_device *spi, u8 addr, u8 data)
 
 static ssize_t _c_spi_read(struct spi_device *spi, u8 *buf, ssize_t size)
 {
+	struct nrc *nw = spi_get_drvdata(spi);
 	struct spi_transfer xfer[4] = {{0},};
 	u32 cmd, crc, dummy;
 	u8 tx[8];
@@ -483,7 +490,7 @@ static ssize_t _c_spi_read(struct spi_device *spi, u8 *buf, ssize_t size)
 	spi_set_transfer(&xfer[3], &dummy, NULL, sizeof(dummy));
 	status = spi_sync_transfer(spi, xfer, ARRAY_SIZE(xfer));
 	if (status < 0) {
-		pr_err("[%s] reading spi failed(%zd).", __func__, status);
+		dev_err(nw->dev, "[%s] reading spi failed(%zd).", __func__, status);
 		return status;
 	}
 
@@ -500,6 +507,7 @@ static ssize_t _c_spi_read(struct spi_device *spi, u8 *buf, ssize_t size)
 static ssize_t _c_spi_write(struct spi_device *spi, u8 *buf, ssize_t size)
 {
 
+	struct nrc *nw = spi_get_drvdata(spi);
 	struct spi_transfer xfer[4] = {{0},};
 	u32 cmd, dummy = 0xffffffff;
 	u8 tx[8];
@@ -530,7 +538,7 @@ static ssize_t _c_spi_write(struct spi_device *spi, u8 *buf, ssize_t size)
 	status = spi_sync_transfer(spi, xfer, ARRAY_SIZE(xfer));
 	if (status < 0)
 	{
-		pr_err("[%s] writing spi failed(%zd).", __func__, status);
+		dev_err(nw->dev, "[%s] writing spi failed(%zd).", __func__, status);
 		return status;
 	}
 
@@ -655,7 +663,7 @@ static struct sk_buff *spi_rx_skb(struct spi_device *spi,
 	if (c_spi_num_slots(priv, RX_SLOT) > 32) {
 		SYNC_UNLOCK(hdev);
 		if (cnt1++ < 10) {
-			pr_err("!!!!! garbage rx data");
+			dev_err(nw->dev, "!!!!! garbage rx data");
 			spi_reset_rx(hdev);
 		}
 		goto fail;
@@ -737,7 +745,7 @@ static struct sk_buff *spi_rx_skb(struct spi_device *spi,
 	if (c_spi_num_slots(priv, RX_SLOT) > 32) {
 		SYNC_UNLOCK(hdev);
 		if (cnt2++ < 10) {
-			pr_err("@@@@@@ garbage rx data");
+			dev_err(nw->dev, "@@@@@@ garbage rx data");
 		}
 		spi_reset_rx(hdev);
 		goto fail;
@@ -1372,7 +1380,11 @@ no_restart:
 						nw->vif[nw->d_deauth.vif_index] = NULL;
 						nw->enable_vif[nw->d_deauth.vif_index] = false;
 						atomic_set(&nw->d_deauth.delayed_deauth, 0);
+#if KERNEL_VERSION(6,11,0) <= NRC_TARGET_KERNEL_VERSION
+						nrc_mac_stop(nw->hw, false);
+#else
 						nrc_mac_stop(nw->hw);
+#endif
 					}
 					while (atomic_read(&nw->d_deauth.delayed_deauth)) {
 						atomic_set(&nw->d_deauth.delayed_deauth, 0);
@@ -1427,7 +1439,7 @@ update:
 		for (ac = 0; ac < 4; ac++)
 			priv->rear[6+ac] = (rear >> 8*ac) & 0xff;
 	} else {
-		//pr_err("Invalid queue (%d)\n", nw->hw_queues);
+		//dev_err(nw->dev, "Invalid queue (%d)\n", nw->hw_queues);
 		//BUG();
 	}
 
@@ -1689,7 +1701,7 @@ static int spi_poll_thread (void *data)
 			ret = gpio_get_value_cansleep(gpio);
 
 			if (ret < 0)
-				pr_err("%s: gpio_get_value_cansleep() failed, ret=%d", __func__, ret);
+				dev_err(&priv->spi->dev, "%s: gpio_get_value_cansleep() failed, ret=%d", __func__, ret);
 			else if (ret == !!(CSPI_EIRQ_MODE & 1))
 				spi_irq(gpio, hdev);
 		}
@@ -1756,7 +1768,7 @@ static int spi_start(struct nrc_hif_device *dev)
 	/* Start rx thread */
 	priv->kthread = kthread_run(spi_rx_thread, dev, "nrc-spi-rx");
 	if (IS_ERR(priv->kthread)) {
-		pr_err("kthread_run() is failed");
+		dev_err(&priv->spi->dev, "kthread_run() is failed");
 		return PTR_ERR(priv->kthread);
 	}
 
@@ -1784,9 +1796,9 @@ static int spi_start(struct nrc_hif_device *dev)
 
 		if (ret < 0) {
 #ifdef CONFIG_SUPPORT_THREADED_IRQ
-			pr_err("request_irq() is failed");
+			dev_err(&priv->spi->dev, "request_irq() is failed");
 #else
-			pr_err("request_threaded_irq() is failed");
+			dev_err(&priv->spi->dev, "request_threaded_irq() is failed");
 #endif
 			goto kill_kthread;
 		}
@@ -1794,7 +1806,7 @@ static int spi_start(struct nrc_hif_device *dev)
 		atomic_set(&irq_enabled, 1);
 	}
 	else {
-		pr_err("invalid module parameters: spi_gpio_irq < 0 && spi_gpio_poll <= 0 && spi_regs_poll <= 0");
+		dev_err(&priv->spi->dev, "invalid module parameters: spi_gpio_irq < 0 && spi_gpio_poll <= 0 && spi_regs_poll <= 0");
 		goto kill_kthread;
 	}
 
@@ -2027,7 +2039,7 @@ int spi_test(struct nrc_hif_device *hdev)
 	return 0;
 }
 
-void spi_wakeup(struct nrc_hif_device *hdev)
+static void spi_wakeup(struct nrc_hif_device *hdev)
 {
 	struct nrc_spi_priv *priv = hdev->priv;
 	struct spi_device *spi = priv->spi;
@@ -2208,8 +2220,10 @@ static bool spi_check_ready(struct nrc_hif_device *hdev)
 	if (ret < 0)
 		return false;
 
+	/*
 	dev_info(&spi->dev, "[%s] chip_id:%04x build_chip_id:%04x target_sw_id:%u host_sw_id:%u  status:%d",
 				__func__, sys.chip_id, (sys.sw_id >> 16), sys.sw_id & 0xFFFF, NRC_SW_ID, sys.status);
+	*/
 
 	if (fw_name && !(sys.status & 0x1)) {
 		return false;
@@ -2323,9 +2337,10 @@ static void c_spi_config(struct nrc_spi_priv *priv)
 		BUG();
 	}
 
-	nrc_dbg(NRC_DBG_HIF,
-	"Newracom IEEE802.11 C-SPI: chipid=%04x, sw_id=%04x, board_id=%04X",
-		sys->chip_id, sys->sw_id, sys->board_id);
+	dev_info(&priv->spi->dev,
+		"Newracom %s IEEE802.11 C-SPI: chipid=%04x, sw_id=%04x, board_id=%04X fw_name=%s bd_name=%s",
+		DRV_VERSION,
+		sys->chip_id, sys->sw_id, sys->board_id, fw_name, bd_name);
 	if (sys->sw_id == SW_MAGIC_FOR_BOOT)
 		nrc_dbg(NRC_DBG_HIF, "Boot loader");
 	else if (sys->sw_id == SW_MAGIC_FOR_FW)
@@ -2334,7 +2349,7 @@ static void c_spi_config(struct nrc_spi_priv *priv)
 	c_spi_enable_irq(priv->spi, priv->spi->irq >= 0 ? true : false, CSPI_EIRQ_A_ENABLE);
 }
 
-int nrc_cspi_gpio_alloc(struct spi_device *spi)
+static int nrc_cspi_gpio_alloc(struct spi_device *spi)
 {
 #if defined(SPI_DBG)
 	/* Claim gpio used for debugging */
@@ -2346,11 +2361,11 @@ int nrc_cspi_gpio_alloc(struct spi_device *spi)
 #endif
 
 #if defined(ENABLE_HW_RESET)
-	if (gpio_request(RPI_GPIO_FOR_RST, "nrc-reset") < 0) {
+	if (gpio_request(TARGET_GPIO_FOR_RST, "nrc-reset") < 0) {
 		dev_err(&spi->dev, "[Error] gpio_reqeust(nrc-reset) is failed");
 		goto err_dbg_irq_free;
 	}
-	gpio_direction_output(RPI_GPIO_FOR_RST, 1);
+	gpio_direction_output(TARGET_GPIO_FOR_RST, 1);
 #endif
 
 	if (power_save >= NRC_PS_DEEPSLEEP_TIM) {
@@ -2383,7 +2398,7 @@ err_free_all:
 
 err_rst_free:
 #if defined(ENABLE_HW_RESET)
-	gpio_free(RPI_GPIO_FOR_RST);
+	gpio_free(TARGET_GPIO_FOR_RST);
 err_dbg_irq_free:
 #endif
 #if  defined(SPI_DBG)
@@ -2393,7 +2408,7 @@ err:
 	return -EINVAL;
 }
 
-void nrc_cspi_gpio_free(struct spi_device *spi)
+static void nrc_cspi_gpio_free(struct spi_device *spi)
 {
 
 #if defined(SPI_DBG)
@@ -2401,10 +2416,10 @@ void nrc_cspi_gpio_free(struct spi_device *spi)
 #endif
 
 #if defined(ENABLE_HW_RESET)
-	gpio_set_value(RPI_GPIO_FOR_RST, 0);
+	gpio_set_value(TARGET_GPIO_FOR_RST, 0);
 	msleep(10);
-	gpio_set_value(RPI_GPIO_FOR_RST, 1);
-	gpio_free(RPI_GPIO_FOR_RST);
+	gpio_set_value(TARGET_GPIO_FOR_RST, 1);
+	gpio_free(TARGET_GPIO_FOR_RST);
 #endif
 
 	if (power_save >= NRC_PS_DEEPSLEEP_TIM) {
@@ -2608,7 +2623,7 @@ static struct spi_device *nrc_create_spi_device (void)
 	/* Find the spi master that our device is attached to */
 	master = spi_busnum_to_master(spi_bus_num);
 	if (!master) {
-		pr_err("Could not find spi master with the bus number %d.",
+		dev_err(&master->dev, "Could not find spi master with the bus number %d.",
 			spi_bus_num);
 		return NULL;
 	}
@@ -2616,7 +2631,7 @@ static struct spi_device *nrc_create_spi_device (void)
 	/* Instantiate and add a spi device */
 	spi = spi_new_device(master, &bi);
 	if (!spi) {
-		pr_err("Failed to instantiate a new spi device.");
+		dev_err(&master->dev, "Failed to instantiate a new spi device.");
 		return NULL;
 	}
 
@@ -2641,7 +2656,7 @@ static int __init nrc_cspi_init (void)
 #ifndef CONFIG_SPI_USE_DT
 	spi = nrc_create_spi_device();
 	if (IS_ERR(spi)) {
-		pr_err("Failed to nrc_create_spi_dev\n");
+		dev_err(&spi->dev, "Failed to nrc_create_spi_dev\n");
 		goto out;
 	}
 	g_spi_dev = spi;
@@ -2682,3 +2697,4 @@ MODULE_DESCRIPTION("Newracom 802.11 driver");
 #if KERNEL_VERSION(5, 12, 0) > NRC_TARGET_KERNEL_VERSION
 MODULE_SUPPORTED_DEVICE("Newracom 802.11 devices");
 #endif
+MODULE_VERSION(DRV_VERSION);
